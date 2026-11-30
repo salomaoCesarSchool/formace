@@ -263,3 +263,5 @@ A IA foi utilizada principalmente para:
 
 A implementação, integração, validação e decisões finais sobre o sistema foram realizadas
 e revisadas pela equipe técnica de projeto.
+
+
