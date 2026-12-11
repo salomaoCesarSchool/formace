@@ -615,3 +615,56 @@ INSERT INTO documento_obrigatorio (id, modalidade, destinatario, nome, obrigator
 INSERT INTO documento_obrigatorio (id, modalidade, destinatario, nome, obrigatorio) VALUES (16, 'SEGURO', 'CLIENTE', 'Declaracao do corretor de seguros', true) ON CONFLICT (id) DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('documento_obrigatorio', 'id'), (SELECT COALESCE(MAX(id), 1) FROM documento_obrigatorio));
+
+-- =====================================================================
+-- Alinhamento das sementes de lancamento ao MES CORRENTE (idempotente)
+-- ---------------------------------------------------------------------
+-- Os lancamentos de exemplo tem competencia FIXA e "param no tempo":
+-- quando o calendario vira, os indicadores mensais da Visao geral
+-- (Receita do mes e Pagamentos dos alugueis, os unicos filtrados pelo
+-- mes vigente) mostram 0, porque nao ha nada com competencia no mes
+-- corrente - mesmo existindo dados reais em meses anteriores.
+--
+-- Executado a CADA subida do backend, este bloco desloca apenas as
+-- sementes (id <= 223; lancamentos criados pela interface tem id >= 224
+-- e nunca sao tocados) para que o "mes corrente" das sementes caia no
+-- mes vigente.  Idempotente: se ja estiver alinhado, n = 0 e nada muda.
+--
+-- Testado em transacao com ROLLBACK em 10/12/2026:
+--   UPDATE 223 (deslocamento) + UPDATE 5 (coerencia de atraso),
+--   0 atrasados com vencimento futuro e 0 descricoes divergentes.
+-- =====================================================================
+
+-- 1) Desloca competencia, vencimento, pagamento (limitado a hoje) e o
+--    MM/AAAA da descricao das sementes para o mes vigente.
+WITH alinhamento AS (
+  SELECT (extract(year from date_trunc('month', current_date)) * 12
+        + extract(month from date_trunc('month', current_date)))::integer
+       - (extract(year from m) * 12 + extract(month from m))::integer AS n
+    FROM (SELECT max(to_date(mes_referencia || '-01', 'YYYY-MM')) AS m
+            FROM lancamento_financeiro
+           WHERE id <= 223 AND status <> 'CANCELADO') t
+)
+UPDATE lancamento_financeiro l
+   SET mes_referencia  = to_char((to_date(l.mes_referencia || '-01', 'YYYY-MM')
+                                  + make_interval(months => a.n))::date, 'YYYY-MM'),
+       data_vencimento = (l.data_vencimento + make_interval(months => a.n))::date,
+       data_pagamento  = CASE
+                             WHEN l.data_pagamento IS NOT NULL
+                                 THEN least((l.data_pagamento + make_interval(months => a.n))::date,
+                                            current_date)
+                         END,
+       descricao       = regexp_replace(l.descricao, '\d{2}/\d{4}',
+                                        to_char((to_date(l.mes_referencia || '-01', 'YYYY-MM')
+                                                 + make_interval(months => a.n))::date, 'MM/YYYY'))
+  FROM alinhamento a
+ WHERE l.id <= 223
+   AND a.n > 0;
+
+-- 2) Coerencia: ATRASADO nao pode ter vencimento no futuro (apos o
+--    deslocamento, parte dos vencimentos cairia na frente de hoje).
+UPDATE lancamento_financeiro
+   SET data_vencimento = least(data_vencimento, current_date - 1)
+ WHERE id <= 223
+   AND status = 'ATRASADO'
+   AND data_vencimento > current_date;
