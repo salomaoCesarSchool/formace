@@ -668,3 +668,45 @@ UPDATE lancamento_financeiro
  WHERE id <= 223
    AND status = 'ATRASADO'
    AND data_vencimento > current_date;
+
+-- 3) Garante que TODO contrato ativo tenha a cobranca ALUGUEL da
+--    competencia vigente.  Criar contrato nao gera lancamento, entao
+--    contratos novos (criados pela interface) ficavam sem aluguel e o
+--    painel mostrava menos cobrancas do que contratos ativos (108 x 110).
+--    Usa os dados reais - valor_mensal do contrato + iptu_mensal do
+--    imovel e o dia de vencimento do proprio contrato - com os mesmos
+--    criterios do lancamento da interface (ATRASADO quando o vencimento
+--    ja passou, PENDENTE caso contrario).  Idempotente: so insere quando
+--    nao existe cobranca ALUGUEL/ENTRADA da competencia para o contrato.
+--
+-- Testado em transacao com ROLLBACK em 11/12/2026:
+--   contrato ja coberto = INSERT 0 0; buraco aberto = INSERT 0 1 com os
+--   valores certos (487 + 79 = 566, vencimento no dia 5, ATRASADO, id
+--   novo acima das sementes).
+INSERT INTO lancamento_financeiro
+    (imovel_id, locatario_id, contrato_id, tipo, natureza, status,
+     valor_aluguel, valor_iptu, multa, juros, valor_total,
+     data_vencimento, data_pagamento, mes_referencia, descricao, criado_em)
+SELECT c.imovel_id, c.locatario_id, c.id, 'ALUGUEL', 'ENTRADA',
+       CASE WHEN least(
+                   (date_trunc('month', current_date)::date + (c.dia_vencimento - 1)),
+                   (date_trunc('month', current_date) + interval '1 month - 1 day')::date)
+                 < current_date
+            THEN 'ATRASADO' ELSE 'PENDENTE' END,
+       c.valor_mensal, i.iptu_mensal, 0, 0,
+       c.valor_mensal + i.iptu_mensal,
+       least(
+               (date_trunc('month', current_date)::date + (c.dia_vencimento - 1)),
+               (date_trunc('month', current_date) + interval '1 month - 1 day')::date),
+       NULL,
+       to_char(current_date, 'YYYY-MM'),
+       'Aluguel do mes ' || to_char(current_date, 'MM/YYYY'),
+       now()
+  FROM contrato c
+  JOIN imovel i ON i.id = c.imovel_id
+ WHERE c.status = 'ATIVO'
+   AND NOT EXISTS (SELECT 1 FROM lancamento_financeiro l
+                    WHERE l.contrato_id = c.id
+                      AND l.tipo = 'ALUGUEL'
+                      AND l.natureza = 'ENTRADA'
+                      AND l.mes_referencia = to_char(current_date, 'YYYY-MM'));
