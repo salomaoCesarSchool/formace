@@ -359,7 +359,7 @@ export default function Imoveis() {
         acoes={
           <>
             <Button
-              variant="secondary"
+              variant="primary"
               onClick={() => {
                 setLocatarioEditando(null);
                 setFormLocatarioAberto(true);
@@ -617,16 +617,8 @@ export default function Imoveis() {
                 <Button variant="secondary" onClick={() => setDocsAberto(true)}>
                   Documentos obrigatórios
                 </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    setLocatarioEditando(null);
-                    setFormLocatarioAberto(true);
-                  }}
-                >
-                  + Novo locatário
-                </Button>
-              </div>
+                
+            </div>
             </div>
 
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
